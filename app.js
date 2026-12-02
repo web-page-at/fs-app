@@ -20,6 +20,12 @@ let timerInterval = null;
 let examTimeLeft = 30 * 60; // 30 Minuten
 let sessionAnswers = []; // Speichert Zustand jeder Frage: { selected: [], evaluated: false, isCorrect: false }
 let lastFinishedExam = null;
+// Prüfungssimulation nach Modulen (GW, B): [{ name, start, end }] als Indexbereiche in currentQuestions
+const EXAM_MODULES = ['GW', 'B'];
+const EXAM_QUESTIONS_PER_MODULE = 40;
+const EXAM_PASS_RATIO = 0.8;
+let examModules = [];
+let examTimeSpent = 0;
 
 // Kategorie-Zuordnung aus den Themen-IDs (CTOnline BMVIT)
 const categoryMap = {
@@ -127,9 +133,45 @@ function applyQuestionFilter() {
     if (toggle) toggle.closest('label').classList.toggle('hidden', !hasSteigein);
 }
 
+// Modul einer Frage (Grundwissen oder Klasse B), wie in der SteigEin-App
+function getModule(q) {
+    const match = /^(GW|B) - /.exec(q.category || '');
+    return match ? match[1] : null;
+}
+
+// Schwierigkeit aus den Punkten: 1 = leicht, 2–3 = mittel, 5 = schwer
+function getDifficulty(q) {
+    const points = Number(q.points) || 0;
+    return points >= 5 ? 'schwer' : points >= 2 ? 'mittel' : 'leicht';
+}
+
 // ---------- Lernkartei (Leitner-Boxen) ----------
+// Wie im Original liegen alle Fragen am Anfang in Box 1.
 function getBox(id) {
-    return questionBoxes.get(String(id)) || 0;
+    return questionBoxes.get(String(id)) || 1;
+}
+
+// Fortschritt wie SteigEin: Box 1 = 0 %, Box 5 = 100 %
+function getBoxProgress(questions) {
+    if (!questions.length) return 0;
+    const sum = questions.reduce((total, q) => total + (getBox(q.id) - 1), 0);
+    return Math.round(sum / (questions.length * (BOX_COUNT - 1)) * 100);
+}
+
+const BOX_FILTER_KEY = 'fahrschule_box_filter';
+let boxFilter = Object.assign(
+    { GW: true, B: true, leicht: true, mittel: true, schwer: true, onlyWrong: false },
+    JSON.parse(localStorage.getItem(BOX_FILTER_KEY) || '{}')
+);
+
+function boxFilteredQuestions() {
+    return allQuestions.filter(q => {
+        const module = getModule(q);
+        if (module && !boxFilter[module]) return false;
+        if (!boxFilter[getDifficulty(q)]) return false;
+        if (boxFilter.onlyWrong && !errorLog.includes(q.id)) return false;
+        return true;
+    });
 }
 
 function saveBoxes() {
@@ -138,7 +180,7 @@ function saveBoxes() {
 
 // Richtig: eine Box weiter (max. 5). Falsch: zurück in Box 1.
 function updateBox(q, isCorrect) {
-    const current = Math.max(1, getBox(q.id)); // neue Fragen starten in Box 1
+    const current = getBox(q.id);
     questionBoxes.set(String(q.id), isCorrect ? Math.min(BOX_COUNT, current + 1) : 1);
     saveBoxes();
 }
@@ -229,6 +271,7 @@ function showScreen(screenName) {
     }
     stopTimer();
     updateErrorBadge();
+    if (screenName === 'home') updateReadiness();
 }
 
 function updateErrorBadge() {
@@ -253,7 +296,21 @@ function updateReadiness() {
     const percent = total ? Math.round(mastered / total * 100) : 0;
     document.getElementById('readiness-percent').textContent = `${percent} %`;
     document.getElementById('readiness-bar').style.width = `${percent}%`;
-    document.getElementById('readiness-detail').textContent = `${mastered} von ${total} Fragen richtig gelernt`;
+    // Lernstatus wie in der SteigEin-Übersicht
+    const ids = new Set(allQuestions.map(q => q.id));
+    const wrong = errorLog.filter(id => ids.has(id)).length;
+    const passedExams = examHistory.filter(exam => exam.passed).length;
+    const stats = [
+        ['Fragen gesamt', total],
+        ['Richtig beantwortet', mastered],
+        ['Falsch beantwortet', wrong],
+        ['Lernkartei-Fortschritt', `${getBoxProgress(allQuestions)} %`],
+        ['Prüfungssimulationen', examHistory.length],
+        ['Davon bestanden', passedExams]
+    ];
+    document.getElementById('readiness-detail').innerHTML = `<span class="grid grid-cols-2 sm:grid-cols-3 gap-x-6 gap-y-1">${
+        stats.map(([label, value]) => `<span class="flex justify-between gap-2"><span>${label}</span><b class="text-slate-700">${value}</b></span>`).join('')
+    }</span>`;
 }
 
 function toggleFavorite() {
@@ -398,30 +455,35 @@ function showCategoriesScreen() {
 function renderBoxes() {
     const container = document.getElementById('boxes-container');
     container.innerHTML = '';
+    const filtered = boxFilteredQuestions();
     const boxes = Array.from({ length: BOX_COUNT + 1 }, () => []);
-    allQuestions.forEach(q => boxes[getBox(q.id)].push(q));
-    const labels = ['Neu', 'Box 1', 'Box 2', 'Box 3', 'Box 4', 'Box 5'];
+    filtered.forEach(q => boxes[getBox(q.id)].push(q));
     const hints = [
-        'Noch nie beantwortet',
-        'Zuletzt falsch – täglich wiederholen',
+        '',
+        'Neu oder zuletzt falsch',
         'Einmal richtig',
         'Zweimal in Folge richtig',
         'Dreimal in Folge richtig',
         'Viermal in Folge richtig – sicher gelernt'
     ];
-    const colors = ['bg-slate-400', 'bg-red-500', 'bg-orange-500', 'bg-amber-400', 'bg-lime-500', 'bg-emerald-500'];
-    const total = allQuestions.length || 1;
+    const colors = ['', 'bg-red-500', 'bg-orange-500', 'bg-amber-400', 'bg-lime-500', 'bg-emerald-500'];
+    const total = filtered.length;
 
-    boxes.forEach((questions, box) => {
-        const percent = Math.round(questions.length / total * 100);
+    // Wie im Original: Box 5 oben, Box 1 unten
+    for (let box = BOX_COUNT; box >= 1; box--) {
+        const questions = boxes[box];
+        const percent = total ? Math.round(questions.length / total * 100) : 0;
         const row = document.createElement('div');
         row.className = 'p-4 sm:p-5 flex items-center justify-between gap-4';
         row.innerHTML = `
             <div class="flex items-center gap-4 flex-1">
-                <div class="w-10 h-10 rounded-xl ${colors[box]} text-white font-extrabold flex items-center justify-center flex-shrink-0">${box === 0 ? '•' : box}</div>
+                <div class="w-10 h-10 rounded-xl ${colors[box]} text-white font-extrabold flex items-center justify-center flex-shrink-0">${box}</div>
                 <div class="flex-1">
-                    <span class="font-semibold text-slate-800 text-base sm:text-lg">${labels[box]}</span>
-                    <div class="text-xs text-slate-400 mt-1">${questions.length} Fragen · ${hints[box]}</div>
+                    <div class="flex items-baseline justify-between gap-2">
+                        <span class="font-semibold text-slate-800 text-base sm:text-lg">Box ${box}</span>
+                        <span class="text-sm font-bold text-slate-600">${questions.length} von ${total}</span>
+                    </div>
+                    <div class="text-xs text-slate-400 mt-1">${hints[box]}</div>
                     <div class="mt-2 h-2 bg-slate-100 rounded-full overflow-hidden"><div class="h-full ${colors[box]} rounded-full" style="width:${percent}%"></div></div>
                 </div>
             </div>
@@ -429,7 +491,29 @@ function renderBoxes() {
         `;
         row.querySelector('button').addEventListener('click', () => startSession('learn', questions));
         container.appendChild(row);
-    });
+    }
+
+    // Filter wie im Original: Modul, Schwierigkeit, zuletzt falsch beantwortet
+    const hasModules = allQuestions.some(getModule);
+    const filters = [
+        ...(hasModules ? [['B', 'B'], ['GW', 'GW']] : []),
+        ['leicht', 'Leicht'], ['mittel', 'Mittel'], ['schwer', 'Schwer'],
+        ['onlyWrong', 'Zuletzt falsch beantwortete Fragen']
+    ];
+    const filterRow = document.createElement('div');
+    filterRow.className = 'p-4 sm:p-5 flex flex-wrap gap-x-5 gap-y-2 text-sm text-slate-700 bg-slate-50';
+    filterRow.innerHTML = filters.map(([key, label]) => `
+        <label class="inline-flex items-center gap-2 cursor-pointer">
+            <input type="checkbox" class="box-filter w-4 h-4 text-red-600 rounded border-slate-300" data-filter="${key}" ${boxFilter[key] ? 'checked' : ''}>
+            <span>${label}</span>
+        </label>`).join('') +
+        `<span class="w-full text-xs text-slate-500">Lernkartei-Fortschritt: <b>${getBoxProgress(filtered)} %</b></span>`;
+    filterRow.querySelectorAll('.box-filter').forEach(input => input.addEventListener('change', () => {
+        boxFilter[input.dataset.filter] = input.checked;
+        localStorage.setItem(BOX_FILTER_KEY, JSON.stringify(boxFilter));
+        renderBoxes();
+    }));
+    container.appendChild(filterRow);
 }
 
 function updateSelectedCategoriesCount() {
@@ -530,8 +614,21 @@ function startSession(mode, customQuestions = null) {
     } else if (mode === 'learn') {
         currentQuestions = questionsFromGroups(allQuestions);
     } else if (mode === 'exam') {
-        // Prüfungsfragen werden gruppenweise ausgewählt; parent-Kinder bleiben zusammen.
-        currentQuestions = questionsFromGroups(allQuestions, Math.min(40, allQuestions.length));
+        examModules = [];
+        examTimeSpent = 0;
+        const moduleNames = EXAM_MODULES.filter(name => allQuestions.some(q => getModule(q) === name));
+        if (moduleNames.length) {
+            // Wie SteigEin: Grundwissen und Klasse B getrennt, je 40 Fragen und 30 Minuten
+            currentQuestions = [];
+            moduleNames.forEach(name => {
+                const questions = questionsFromGroups(allQuestions.filter(q => getModule(q) === name), EXAM_QUESTIONS_PER_MODULE);
+                examModules.push({ name, start: currentQuestions.length, end: currentQuestions.length + questions.length });
+                currentQuestions.push(...questions);
+            });
+        } else {
+            // Prüfungsfragen werden gruppenweise ausgewählt; parent-Kinder bleiben zusammen.
+            currentQuestions = questionsFromGroups(allQuestions, Math.min(40, allQuestions.length));
+        }
     } else if (mode === 'errors') {
         currentQuestions = questionsFromGroups(allQuestions.filter(q => errorLog.includes(q.id)));
         if (currentQuestions.length === 0) {
@@ -568,13 +665,29 @@ function startTimer() {
     
     timerInterval = setInterval(() => {
         examTimeLeft--;
+        examTimeSpent++;
         updateTimerDisplay();
         if (examTimeLeft <= 0) {
+            const module = currentExamModule();
+            const isLastModule = !module || module === examModules[examModules.length - 1];
+            if (!isLastModule) {
+                // Zeit für dieses Modul abgelaufen: offene Fragen bleiben unbeantwortet, weiter mit dem nächsten Modul
+                alert(`Die Zeit für das Modul ${module.name} (30 Minuten) ist abgelaufen. Weiter mit dem nächsten Modul.`);
+                currentIndex = module.end;
+                examTimeLeft = 30 * 60;
+                updateTimerDisplay();
+                renderQuestion();
+                return;
+            }
             stopTimer();
             alert("Die Prüfungszeit von 30 Minuten ist abgelaufen!");
             finishSession();
         }
     }, 1000);
+}
+
+function currentExamModule(index = currentIndex) {
+    return examModules.find(m => index >= m.start && index < m.end) || null;
 }
 
 function stopTimer() {
@@ -600,7 +713,10 @@ function renderQuestion() {
     const state = sessionAnswers[currentIndex] || { selected: [], evaluated: false, isCorrect: false };
 
     // Info-Leiste
-    qProgress.textContent = `Frage ${currentIndex + 1} / ${currentQuestions.length} ${isExam ? '(Prüfung)' : ''}`;
+    const examModule = isExam ? currentExamModule() : null;
+    qProgress.textContent = examModule
+        ? `Modul ${examModule.name} · Frage ${currentIndex - examModule.start + 1} / ${examModule.end - examModule.start} (Prüfung)`
+        : `Frage ${currentIndex + 1} / ${currentQuestions.length} ${isExam ? '(Prüfung)' : ''}`;
     qCategory.textContent = q.category || 'Abschnitt';
     qPoints.textContent = `Punkte: ${q.points}`;
     qText.textContent = q.question;
@@ -655,6 +771,14 @@ function renderQuestion() {
         }
         const role = currentGroup.length > 1 ? (memberIndex === 0 ? 'Hauptfrage' : 'Nebenfrage') : 'Einzelfrage';
         qProgress.textContent = `Frage ${currentIndex + 1} / ${currentQuestions.length} · ${role} (Paar ${groupIndex + 1})`;
+        if (examModule) {
+            // Fortschritt je Modul (GW / B), wie im Original
+            const position = currentIndex - examModule.start + 1;
+            const count = examModule.end - examModule.start;
+            document.getElementById('exam-progress-bar').style.width = `${Math.round(position / count * 100)}%`;
+            document.getElementById('exam-progress-label').textContent = `Modul ${examModule.name}: ${position} / ${count}`;
+            qProgress.textContent = `Modul ${examModule.name} · Frage ${position} / ${count}`;
+        }
     }
     
     optionsContainer.innerHTML = '';
@@ -844,6 +968,11 @@ function nextQuestion() {
         finishSession();
         return;
     }
+    // Neues Prüfungsmodul: wieder 30 Minuten
+    if (currentMode === 'exam' && currentExamModule(nextIndex) && currentExamModule(nextIndex) !== currentExamModule()) {
+        examTimeLeft = 30 * 60;
+        updateTimerDisplay();
+    }
     currentIndex = nextIndex;
     if (currentIndex >= currentQuestions.length) {
         finishSession();
@@ -866,7 +995,21 @@ function finishSession() {
         const percentage = currentQuestions.length
             ? Math.round((correctCount / currentQuestions.length) * 100)
             : 0;
-        const passed = percentage >= 80;
+        // Wertung je Modul wie bei der Theorieprüfung: mindestens 80 % der möglichen Punkte
+        const modules = examModules.map(m => {
+            const indexes = Array.from({ length: m.end - m.start }, (_, i) => m.start + i);
+            const maxPoints = indexes.reduce((sum, i) => sum + (Number(currentQuestions[i].points) || 0), 0);
+            const points = indexes.reduce((sum, i) => sum + (sessionAnswers[i].isCorrect ? (Number(currentQuestions[i].points) || 0) : 0), 0);
+            return {
+                name: m.name,
+                points,
+                maxPoints,
+                correct: indexes.filter(i => sessionAnswers[i].isCorrect).length,
+                total: indexes.length,
+                passed: maxPoints > 0 && points >= Math.ceil(maxPoints * EXAM_PASS_RATIO)
+            };
+        });
+        const passed = modules.length ? modules.every(m => m.passed) : percentage >= 80;
         const wrongCount = currentQuestions.length - correctCount;
 
         // Erstelle detaillierten Prüfungs-Datensatz
@@ -879,7 +1022,8 @@ function finishSession() {
             correctCount: correctCount,
             percentage: percentage,
             wrongCount: wrongCount,
-            timeSpentSeconds: (30 * 60) - examTimeLeft,
+            timeSpentSeconds: examTimeSpent,
+            modules,
             questions: currentQuestions.map((q, idx) => ({
                 id: q.id,
                 number: q.number,
@@ -917,10 +1061,19 @@ function finishSession() {
             iconCont.innerHTML = `<svg class="w-12 h-12" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="3" d="M6 18L18 6M6 6l12 12"></path></svg>`;
         }
         
-        document.getElementById('result-text').textContent = `${percentage} % richtig (${correctCount} von ${currentQuestions.length} Fragen). Fehlerpunkte: ${examMistakePoints}.`;
-        document.getElementById('result-subtext').textContent = passed
-            ? 'Bestanden: Du hast die erforderlichen 80 % erreicht.'
-            : 'Zum Bestehen brauchst du mindestens 80 % richtige Antworten. Wiederhole deine Fehler gezielt.';
+        if (modules.length) {
+            document.getElementById('result-text').textContent = modules
+                .map(m => `${m.name}: ${m.points} von ${m.maxPoints} Punkten (${Math.round(m.points / m.maxPoints * 100)} %) ${m.passed ? '✓' : '✗'}`)
+                .join('  ·  ');
+            document.getElementById('result-subtext').textContent = passed
+                ? 'Bestanden: In jedem Modul hast du mindestens 80 % der Punkte erreicht.'
+                : `Zum Bestehen brauchst du in jedem Modul mindestens 80 % der Punkte. Nicht bestanden: ${modules.filter(m => !m.passed).map(m => m.name).join(', ')}.`;
+        } else {
+            document.getElementById('result-text').textContent = `${percentage} % richtig (${correctCount} von ${currentQuestions.length} Fragen). Fehlerpunkte: ${examMistakePoints}.`;
+            document.getElementById('result-subtext').textContent = passed
+                ? 'Bestanden: Du hast die erforderlichen 80 % erreicht.'
+                : 'Zum Bestehen brauchst du mindestens 80 % richtige Antworten. Wiederhole deine Fehler gezielt.';
+        }
     } else {
         alert("Übungseinheit beendet! Sehr gut gemacht.");
         showScreen('home');
@@ -998,6 +1151,8 @@ function renderResultsHistory() {
                         <span class="text-slate-300">•</span>
                         <span>Dauer: ${timeFormatted}</span>
                     </div>
+                    ${Array.isArray(exam.modules) && exam.modules.length ? `<div class="flex flex-wrap gap-2 mt-2 text-xs font-semibold">${exam.modules.map(m =>
+                        `<span class="px-2 py-0.5 rounded-full border ${m.passed ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-red-50 text-red-700 border-red-200'}">${m.name}: ${m.points}/${m.maxPoints} Punkte</span>`).join('')}</div>` : ''}
                 </div>
 
                 <div class="flex items-center space-x-3 w-full sm:w-auto">

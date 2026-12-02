@@ -361,8 +361,34 @@
             console.error('Anmeldung: Supabase nicht erreichbar', e);
             setStatus('Offline');
         }
+        if (currentUser) await loadSteigeinFromCloud();
         renderUserBar();
         startApp();
+    }
+
+    // ---------- Private SteigEin-Fragen aus dem Supabase-Speicher (nur für freigegebene Konten) ----------
+    // Lokal vorhandene Daten (steigein/fragen_data.js) haben Vorrang; sonst Fragen + signierte Bild-Links laden.
+    const STEIGEIN_BUCKET = 'steigein';
+    async function loadSteigeinFromCloud() {
+        if (Array.isArray(window.STEIGEIN_QUESTIONS) && window.STEIGEIN_QUESTIONS.length) return;
+        try {
+            const storage = client.storage.from(STEIGEIN_BUCKET);
+            const { data, error } = await storage.download('fragen.json');
+            if (error) throw error;
+            const questions = JSON.parse(await data.text());
+            const toPath = image => String(image).replace(/^steigein\//, '');
+            const paths = [...new Set(questions.filter(q => q.image).map(q => toPath(q.image)))];
+            const urls = new Map();
+            for (let i = 0; i < paths.length; i += 500) {
+                const { data: signed, error: signError } = await storage.createSignedUrls(paths.slice(i, i + 500), 60 * 60 * 24 * 7);
+                if (signError) throw signError;
+                signed.forEach(item => { if (item.signedUrl) urls.set(item.path, item.signedUrl); });
+            }
+            questions.forEach(q => { if (q.image) q.image = urls.get(toPath(q.image)) || null; });
+            window.STEIGEIN_QUESTIONS = questions;
+        } catch (e) {
+            console.warn('SteigEin-Fragen nicht verfügbar (kein Zugriff oder offline)', e);
+        }
     }
 
     if (document.readyState === 'loading') {
