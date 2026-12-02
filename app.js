@@ -129,8 +129,37 @@ function applyQuestionFilter() {
     // Ohne private SteigEin-Daten (z. B. veröffentlichte Seite) gäbe es sonst keine Fragen: dann immer alle zeigen
     const hasSteigein = databaseQuestions.some(q => q.source === 'steigein');
     allQuestions = databaseQuestions.filter(q => !hasSteigein || showTrailerQuestions || !isTrailerQuestion(q));
+    questionById = new Map(allQuestions.map(q => [String(q.id), q]));
+    membersByRoot = new Map();
+    allQuestions.forEach(q => {
+        const root = rootOf(q);
+        if (!membersByRoot.has(root)) membersByRoot.set(root, []);
+        membersByRoot.get(root).push(q);
+    });
     const toggle = document.getElementById('toggle-trailer-questions');
     if (toggle) toggle.closest('label').classList.toggle('hidden', !hasSteigein);
+}
+
+// ---------- Haupt- und Nebenfragen ----------
+// Eine Nebenfrage verweist mit "parent" auf ihre Hauptfrage. Wie in SteigEin zählt ein Paar als eine Frage
+// (Lernkartei, Statistik); richtig ist das Paar nur, wenn Haupt- und Nebenfrage richtig sind.
+let questionById = new Map();
+let membersByRoot = new Map();
+
+function rootOf(q) {
+    let current = q;
+    for (let i = 0; i < 5 && current.parent && questionById.has(String(current.parent)); i++) {
+        current = questionById.get(String(current.parent));
+    }
+    return current;
+}
+
+function rootQuestions(questions = allQuestions) {
+    return questions.filter(q => rootOf(q) === q);
+}
+
+function groupMembers(root) {
+    return membersByRoot.get(root) || [root];
 }
 
 // Modul einer Frage (Grundwissen oder Klasse B), wie in der SteigEin-App
@@ -164,12 +193,13 @@ let boxFilter = Object.assign(
     JSON.parse(localStorage.getItem(BOX_FILTER_KEY) || '{}')
 );
 
+// Lernkartei zählt Paare: es werden nur Hauptfragen (bzw. Einzelfragen) gefiltert
 function boxFilteredQuestions() {
-    return allQuestions.filter(q => {
+    return rootQuestions().filter(q => {
         const module = getModule(q);
         if (module && !boxFilter[module]) return false;
         if (!boxFilter[getDifficulty(q)]) return false;
-        if (boxFilter.onlyWrong && !errorLog.includes(q.id)) return false;
+        if (boxFilter.onlyWrong && !groupMembers(q).some(member => errorLog.includes(member.id))) return false;
         return true;
     });
 }
@@ -178,10 +208,22 @@ function saveBoxes() {
     localStorage.setItem(FSAuth.key('fahrschule_boxes'), JSON.stringify(Array.from(questionBoxes.entries())));
 }
 
-// Richtig: eine Box weiter (max. 5). Falsch: zurück in Box 1.
+// Richtig: eine Box weiter (max. 5). Falsch: zurück in Box 1. Die Box gehört immer zur Hauptfrage des Paares.
+// Das Paar rückt erst vor, wenn die letzte Frage des Paares beantwortet ist und alle Fragen des Paares richtig waren.
 function updateBox(q, isCorrect) {
-    const current = getBox(q.id);
-    questionBoxes.set(String(q.id), isCorrect ? Math.min(BOX_COUNT, current + 1) : 1);
+    const root = rootOf(q);
+    const id = String(root.id);
+    if (!isCorrect) {
+        questionBoxes.set(id, 1);
+        saveBoxes();
+        return;
+    }
+    const members = groupMembers(root);
+    const sessionMembers = members.map(member => currentQuestions.findIndex(item => item.id === member.id));
+    const isLastOfGroup = sessionMembers.every(index => index < 0 || index <= currentIndex);
+    if (!isLastOfGroup) return;
+    const groupCorrect = sessionMembers.every(index => index < 0 || sessionAnswers[index]?.isCorrect);
+    questionBoxes.set(id, groupCorrect ? Math.min(BOX_COUNT, getBox(id) + 1) : 1);
     saveBoxes();
 }
 
@@ -291,20 +333,21 @@ function updateFavoriteBadge() {
 }
 
 function updateReadiness() {
-    const total = allQuestions.length;
-    const mastered = allQuestions.filter(q => learnedIds.includes(q.id)).length;
+    // Wie SteigEin: ein Paar aus Haupt- und Nebenfrage zählt als eine Frage
+    const roots = rootQuestions();
+    const total = roots.length;
+    const mastered = roots.filter(root => groupMembers(root).every(q => learnedIds.includes(q.id))).length;
     const percent = total ? Math.round(mastered / total * 100) : 0;
     document.getElementById('readiness-percent').textContent = `${percent} %`;
     document.getElementById('readiness-bar').style.width = `${percent}%`;
     // Lernstatus wie in der SteigEin-Übersicht
-    const ids = new Set(allQuestions.map(q => q.id));
-    const wrong = errorLog.filter(id => ids.has(id)).length;
+    const wrong = roots.filter(root => groupMembers(root).some(q => errorLog.includes(q.id))).length;
     const passedExams = examHistory.filter(exam => exam.passed).length;
     const stats = [
         ['Fragen gesamt', total],
         ['Richtig beantwortet', mastered],
         ['Falsch beantwortet', wrong],
-        ['Lernkartei-Fortschritt', `${getBoxProgress(allQuestions)} %`],
+        ['Lernkartei-Fortschritt', `${getBoxProgress(roots)} %`],
         ['Prüfungssimulationen', examHistory.length],
         ['Davon bestanden', passedExams]
     ];
@@ -573,7 +616,9 @@ function getQuestionGroups(questions) {
         if (!groups.has(root)) groups.set(root, []);
         groups.get(root).push(q);
     }
+    // Hauptfrage zuerst, dann Nebenfragen nach Nummer
     return Array.from(groups.values()).map(group => group.sort((a, b) =>
+        (byId.has(String(a.parent || '')) ? 1 : 0) - (byId.has(String(b.parent || '')) ? 1 : 0) ||
         Number(a.number) - Number(b.number)
     ));
 }
