@@ -120,7 +120,11 @@ function isTrailerQuestion(q) {
 
 // Sichtbare Fragen je nach Schalter für Anhänger-Fragen
 function applyQuestionFilter() {
-    allQuestions = databaseQuestions.filter(q => showTrailerQuestions || !isTrailerQuestion(q));
+    // Ohne private SteigEin-Daten (z. B. veröffentlichte Seite) gäbe es sonst keine Fragen: dann immer alle zeigen
+    const hasSteigein = databaseQuestions.some(q => q.source === 'steigein');
+    allQuestions = databaseQuestions.filter(q => !hasSteigein || showTrailerQuestions || !isTrailerQuestion(q));
+    const toggle = document.getElementById('toggle-trailer-questions');
+    if (toggle) toggle.closest('label').classList.toggle('hidden', !hasSteigein);
 }
 
 // ---------- Lernkartei (Leitner-Boxen) ----------
