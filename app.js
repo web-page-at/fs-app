@@ -246,18 +246,24 @@ async function initApp() {
     }
 
     // Navigation setup
-    const goHome = () => showScreen('home');
+    // Während einer Übung/Prüfung führt jeder Weg ins Hauptmenü über den Zwischenstand
+    const goHome = () => screens.question.classList.contains('hidden') ? showScreen('home') : showInterimResult();
     document.getElementById('nav-home-icon').addEventListener('click', goHome);
     document.getElementById('nav-home').addEventListener('click', goHome);
     document.getElementById('nav-brand').addEventListener('click', goHome);
     
     // Hauptnavigation
-    document.getElementById('nav-learn').addEventListener('click', showCategoriesScreen);
+    document.getElementById('nav-learn').addEventListener('click', () => { learnView = 'topics'; showCategoriesScreen(); });
     document.getElementById('nav-exam').addEventListener('click', () => startSession('exam'));
     document.getElementById('nav-results').addEventListener('click', showResultsScreen);
     
-    // Startbildschirm Buttons
-    document.getElementById('btn-start-learn').addEventListener('click', showCategoriesScreen);
+    // Hauptmenü
+    document.getElementById('btn-start-learn').addEventListener('click', () => { learnView = 'topics'; showCategoriesScreen(); });
+    document.getElementById('btn-start-boxes').addEventListener('click', () => { learnView = 'boxes'; showCategoriesScreen(); });
+    document.getElementById('form-show-question').addEventListener('submit', (event) => {
+        event.preventDefault();
+        showQuestionByNumber(document.getElementById('input-question-number').value);
+    });
     document.getElementById('btn-start-exam').addEventListener('click', () => startSession('exam'));
     document.getElementById('btn-start-results').addEventListener('click', showResultsScreen);
     document.getElementById('btn-start-errors').addEventListener('click', () => startSession('errors'));
@@ -293,6 +299,7 @@ async function initApp() {
         info.classList.toggle('hidden', expanded);
     });
     document.getElementById('btn-favorite').addEventListener('click', toggleFavorite);
+    document.getElementById('btn-session-back').addEventListener('click', showInterimResult);
     imageContainer.addEventListener('click', openImageLightbox);
     document.addEventListener('keydown', (event) => { if (event.key === 'Escape') closeImageLightbox(); });
     btnCheck.addEventListener('click', checkAnswer);
@@ -316,7 +323,20 @@ function showScreen(screenName) {
     if (screenName === 'home') updateReadiness();
 }
 
+// "Frage anzeigen": einzelne Frage über die amtliche Nummer öffnen (mit ihrem Paar)
+function showQuestionByNumber(value) {
+    const number = String(value || '').trim();
+    const q = allQuestions.find(item => String(item.number) === number);
+    if (!q) {
+        alert(`Die Frage ${number || '?'} gibt es in deinen Modulen nicht.`);
+        return;
+    }
+    startSession('learn', groupMembers(rootOf(q)));
+}
+
 function updateErrorBadge() {
+    const homeErrors = document.getElementById('home-error-count');
+    if (homeErrors) homeErrors.textContent = rootQuestions().filter(root => groupMembers(root).some(q => errorLog.includes(q.id))).length;
     if (quickErrorCount) {
         quickErrorCount.textContent = errorLog.length;
         if (errorLog.length > 0) {
@@ -330,6 +350,8 @@ function updateErrorBadge() {
 function updateFavoriteBadge() {
     const count = document.getElementById('quick-favorite-count');
     if (count) count.textContent = favoriteIds.length;
+    const home = document.getElementById('home-favorite-count');
+    if (home) home.textContent = rootQuestions().filter(root => groupMembers(root).some(q => favoriteIds.includes(q.id))).length;
 }
 
 function updateReadiness() {
@@ -339,7 +361,11 @@ function updateReadiness() {
     const mastered = roots.filter(root => groupMembers(root).every(q => learnedIds.includes(q.id))).length;
     const percent = total ? Math.round(mastered / total * 100) : 0;
     document.getElementById('readiness-percent').textContent = `${percent} %`;
-    document.getElementById('readiness-bar').style.width = `${percent}%`;
+    document.getElementById('readiness-ring').setAttribute('stroke-dasharray', `${percent} 100`);
+    document.getElementById('home-user').textContent = FSAuth.user || 'Willkommen';
+    const modules = EXAM_MODULES.filter(name => allQuestions.some(q => getModule(q) === name));
+    document.getElementById('home-modules').textContent = modules.length ? modules.slice().reverse().join(', ') : '–';
+    document.getElementById('home-box-progress').textContent = `${getBoxProgress(roots)} %`;
     // Lernstatus wie in der SteigEin-Übersicht
     const wrong = roots.filter(root => groupMembers(root).some(q => errorLog.includes(q.id))).length;
     const passedExams = examHistory.filter(exam => exam.passed).length;
@@ -367,7 +393,7 @@ function toggleFavorite() {
 function renderFavoriteButton() {
     const saved = favoriteIds.includes(currentQuestions[currentIndex]?.id);
     document.getElementById('favorite-icon').textContent = saved ? '★' : '☆';
-    document.getElementById('favorite-label').textContent = saved ? 'Aus Merkliste entfernen' : 'Zur Merkliste';
+    document.getElementById('favorite-label').textContent = saved ? 'Markierung entfernen' : 'Als schwierig markieren';
     document.getElementById('btn-favorite').setAttribute('aria-pressed', String(saved));
 }
 
@@ -435,7 +461,17 @@ function showCategoriesScreen() {
     // Erstelle Liste
     const visibleCategories = categoryOrder.concat(Object.keys(catStats).filter(cat => !categoryOrder.includes(cat)))
         .filter(cat => catStats[cat] && catStats[cat].total > 0);
+    // Wie im Original: Themen unter "Grundwissen" und "B-Modul" gruppiert
+    const groupName = cat => /^GW - /.test(cat) ? 'Grundwissen' : /^B - /.test(cat) ? 'B-Modul' : /^(BE|E) - /.test(cat) ? 'Anhänger (E/BE)' : 'Weitere Fragen';
+    let lastGroup = null;
     visibleCategories.forEach((catName, idx) => {
+        if (groupName(catName) !== lastGroup) {
+            lastGroup = groupName(catName);
+            const header = document.createElement('div');
+            header.className = 'px-4 sm:px-5 py-2 bg-slate-100 text-xs font-bold uppercase tracking-wider text-slate-500';
+            header.textContent = lastGroup;
+            container.appendChild(header);
+        }
         const stats = catStats[catName] || { total: 0, errors: 0, learned: 0 };
         const learnedPercent = stats.total ? Math.round(stats.learned / stats.total * 100) : 0;
         const row = document.createElement('div');
@@ -451,7 +487,7 @@ function showCategoriesScreen() {
             <div class="flex items-center space-x-4 flex-1">
                 <input type="checkbox" class="category-checkbox w-5 h-5 text-red-600 rounded border-slate-300 focus:ring-red-500 cursor-pointer" data-category="${catName}">
                 <div class="flex-1">
-                    <span class="font-semibold text-slate-800 text-base sm:text-lg group-hover:text-red-600 transition">${catName}</span>
+                    <span class="font-semibold text-slate-800 text-base sm:text-lg group-hover:text-red-600 transition">${catName.replace(/^(GW|B|BE|E) - /, '')}</span>
                     <div class="flex items-center space-x-3 mt-1 text-xs text-slate-400">
                         <span>${stats.total} Fragen</span>
                         <span>${learnedPercent}% gelernt</span>
@@ -683,7 +719,7 @@ function startSession(mode, customQuestions = null) {
     } else if (mode === 'favorites') {
         currentQuestions = questionsFromGroups(allQuestions.filter(q => favoriteIds.includes(q.id)));
         if (currentQuestions.length === 0) {
-            alert('Deine Merkliste ist noch leer. Markiere Fragen mit dem Stern.');
+            alert('Du hast noch keine Fragen als schwierig markiert. Markiere sie in einer Übung mit dem Stern.');
             return;
         }
     }
@@ -759,11 +795,12 @@ function renderQuestion() {
 
     // Info-Leiste
     const examModule = isExam ? currentExamModule() : null;
-    qProgress.textContent = examModule
-        ? `Modul ${examModule.name} · Frage ${currentIndex - examModule.start + 1} / ${examModule.end - examModule.start} (Prüfung)`
-        : `Frage ${currentIndex + 1} / ${currentQuestions.length} ${isExam ? '(Prüfung)' : ''}`;
+    // Kopfzeile wie im Original: "3/40: Frage 1746, 1 Punkt(e)"
+    const headline = (index, count) => `${index}/${count}: Frage ${q.number || '–'}, ${q.points} Punkt(e)`;
+    qProgress.textContent = headline(currentIndex + 1, currentQuestions.length);
     qCategory.textContent = q.category || 'Abschnitt';
-    qPoints.textContent = `Punkte: ${q.points}`;
+    qPoints.classList.add('hidden');
+    renderQuestionSquares();
     qText.textContent = q.question;
     const infoButton = document.getElementById('question-info-button');
     const infoText = document.getElementById('question-info-text');
@@ -815,14 +852,14 @@ function renderQuestion() {
             groupOffset += group.length;
         }
         const role = currentGroup.length > 1 ? (memberIndex === 0 ? 'Hauptfrage' : 'Nebenfrage') : 'Einzelfrage';
-        qProgress.textContent = `Frage ${currentIndex + 1} / ${currentQuestions.length} · ${role} (Paar ${groupIndex + 1})`;
+        qProgress.textContent = `${headline(currentIndex + 1, currentQuestions.length)} · ${role}`;
         if (examModule) {
             // Fortschritt je Modul (GW / B), wie im Original
             const position = currentIndex - examModule.start + 1;
             const count = examModule.end - examModule.start;
             document.getElementById('exam-progress-bar').style.width = `${Math.round(position / count * 100)}%`;
             document.getElementById('exam-progress-label').textContent = `Modul ${examModule.name}: ${position} / ${count}`;
-            qProgress.textContent = `Modul ${examModule.name} · Frage ${position} / ${count}`;
+            qProgress.textContent = `Modul ${examModule.name} · ${headline(position, count)} · ${role}`;
         }
     }
     
@@ -889,6 +926,79 @@ function renderQuestion() {
 
 }
 
+// "Zurück" während Üben oder Prüfung: Zwischenstand bis hierher anzeigen, dann weitermachen oder beenden
+function showInterimResult() {
+    const isExam = currentMode === 'exam';
+    const answered = sessionAnswers.filter(state => state.evaluated);
+    const correct = answered.filter(state => state.isCorrect).length;
+    const percent = answered.length ? Math.round(correct / answered.length * 100) : 0;
+    let detail = '';
+    if (isExam && examModules.length) {
+        detail = examModules.map(m => {
+            let points = 0, max = 0;
+            for (let i = m.start; i < m.end; i++) {
+                const pts = Number(currentQuestions[i].points) || 0;
+                max += pts;
+                if (sessionAnswers[i].evaluated && sessionAnswers[i].isCorrect) points += pts;
+            }
+            return `<li>Modul ${m.name}: ${points} von ${max} Punkten (${max ? Math.round(points / max * 100) : 0} %, nötig 80 %)</li>`;
+        }).join('');
+        detail = `<ul class="mt-3 text-sm text-slate-600 space-y-1">${detail}</ul>`;
+    }
+    let modal = document.getElementById('interim-modal');
+    if (!modal) {
+        modal = document.createElement('div');
+        modal.id = 'interim-modal';
+        modal.className = 'fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4';
+        document.body.appendChild(modal);
+    }
+    modal.innerHTML = `
+        <div class="bg-white rounded-2xl shadow-xl max-w-md w-full p-6" role="dialog" aria-modal="true" aria-labelledby="interim-title">
+            <h2 id="interim-title" class="text-xl font-extrabold text-slate-800 mb-1">Zwischenstand</h2>
+            <p class="text-slate-500 text-sm mb-4">${isExam ? 'Prüfungssimulation' : 'Übung'} bis zu dieser Frage</p>
+            <div class="grid grid-cols-3 gap-2 text-center">
+                <div class="bg-slate-50 rounded-xl p-3"><div class="text-2xl font-extrabold">${answered.length}<span class="text-sm text-slate-400">/${currentQuestions.length}</span></div><div class="text-xs text-slate-500">beantwortet</div></div>
+                <div class="bg-emerald-50 rounded-xl p-3"><div class="text-2xl font-extrabold text-emerald-700">${correct}</div><div class="text-xs text-slate-500">richtig</div></div>
+                <div class="bg-red-50 rounded-xl p-3"><div class="text-2xl font-extrabold text-red-600">${percent} %</div><div class="text-xs text-slate-500">richtig bisher</div></div>
+            </div>
+            ${detail}
+            <div class="flex gap-3 mt-6">
+                <button id="interim-continue" type="button" class="flex-1 bg-slate-100 hover:bg-slate-200 text-slate-700 py-2.5 rounded-xl font-bold">Weitermachen</button>
+                <button id="interim-quit" type="button" class="flex-1 bg-red-600 hover:bg-red-700 text-white py-2.5 rounded-xl font-bold">Zum Hauptmenü</button>
+            </div>
+            ${isExam ? '<p class="mt-3 text-xs text-slate-400">Zurück zum Hauptmenü beendet die Prüfung ohne Wertung.</p>' : ''}
+        </div>`;
+    modal.classList.remove('hidden');
+    document.getElementById('interim-continue').onclick = () => modal.classList.add('hidden');
+    document.getElementById('interim-quit').onclick = () => { modal.classList.add('hidden'); showScreen('home'); };
+}
+
+// Kästchenleiste unter der Frage: grau = offen, grün/rot = richtig/falsch (Prüfung: dunkel = beantwortet).
+// Beim Üben kann man per Klick zu einer Frage springen.
+function renderQuestionSquares() {
+    const bar = document.getElementById('question-squares');
+    if (!bar) return;
+    const isExam = currentMode === 'exam';
+    const module = isExam ? currentExamModule() : null;
+    const from = module ? module.start : 0;
+    const to = module ? module.end : currentQuestions.length;
+    bar.innerHTML = '';
+    for (let i = from; i < to; i++) {
+        const state = sessionAnswers[i] || {};
+        const square = document.createElement(isExam ? 'span' : 'button');
+        let status = '';
+        if (isExam) status = state.evaluated ? 'answered' : '';
+        else if (state.evaluated) status = state.isCorrect ? 'correct' : 'wrong';
+        square.className = `q-square ${status} ${i === currentIndex ? 'current' : ''} ${isExam ? '' : 'jump'}`;
+        square.title = `Frage ${i - from + 1}`;
+        if (!isExam) {
+            square.type = 'button';
+            square.addEventListener('click', () => { currentIndex = i; renderQuestion(); });
+        }
+        bar.appendChild(square);
+    }
+}
+
 // Vorherige Frage ansehen
 function prevQuestion() {
     if (currentIndex > 0) {
@@ -941,6 +1051,7 @@ function checkAnswer() {
         nextQuestion();
     } else {
         showFeedback(isCorrect, q, selectedOptions, true);
+        renderQuestionSquares();
     }
 }
 

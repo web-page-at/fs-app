@@ -8,7 +8,7 @@ if ($key -notmatch '^(eyJ|sb_secret_)') {
 }
 $env:SUPABASE_SERVICE_ROLE_KEY = $key
 try {
-    python "$PSScriptRoot\steigein_upload.py"
+    python "$PSScriptRoot\steigein_upload.py" @args
 } finally {
     Remove-Item Env:SUPABASE_SERVICE_ROLE_KEY -ErrorAction SilentlyContinue
     Set-Clipboard -Value " "

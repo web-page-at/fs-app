@@ -259,7 +259,7 @@
         wrap.style.cssText = 'position:fixed;inset:0;z-index:50;display:flex;align-items:center;justify-content:center;padding:1rem;background:rgba(15,23,42,.7);';
         wrap.innerHTML = `
           <div class="bg-white w-full max-w-sm rounded-2xl shadow-xl p-6" style="background:#fff;width:100%;max-width:24rem;border-radius:1rem;padding:1.5rem;">
-            <h2 class="text-xl font-extrabold mb-1"><span class="text-red-600">CT</span>Online <span class="text-slate-400 text-sm font-normal">Privat</span></h2>
+            <h2 class="text-xl font-extrabold mb-1">Führerschein<span class="text-red-600">-Trainer</span></h2>
             <p id="auth-subtitle" class="text-sm text-slate-500 mb-5">Bitte melde dich an – dein Lernstand ist auf jedem Gerät gleich.</p>
             <form id="auth-form" class="space-y-3" autocomplete="on">
               <input id="auth-user" name="username" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="Benutzername" required

@@ -37,6 +37,9 @@ error = upload("fragen.json", json.dumps(questions, ensure_ascii=False).encode("
 if error:
     sys.exit("Fehler beim Hochladen der Fragen: " + error)
 print(f"{len(questions)} Fragen hochgeladen")
+if "--nur-fragen" in sys.argv:
+    print("Fertig. (Bilder uebersprungen)")
+    sys.exit(0)
 
 images = sorted(f for f in os.listdir(os.path.join(BASE, "bilder")) if f.lower().endswith(".jpg"))
 def send(name):
