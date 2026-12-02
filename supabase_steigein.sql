@@ -11,6 +11,12 @@ create table if not exists public.steigein_access (
 );
 alter table public.steigein_access enable row level security;
 
+-- Jedes Konto darf nur die eigene Freigabe-Zeile sehen (noetig fuer die Speicher-Regel unten).
+drop policy if exists "eigene freigabe lesen" on public.steigein_access;
+create policy "eigene freigabe lesen" on public.steigein_access
+for select to authenticated
+using (user_id = auth.uid());
+
 -- Alle derzeit vorhandenen Konten freigeben.
 -- Später für ein neues Konto einfach diese Zeile nochmal ausführen.
 insert into public.steigein_access (user_id)
