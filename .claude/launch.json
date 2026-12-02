@@ -3,12 +3,13 @@
   "configurations": [
     {
       "name": "serve",
-      "runtimeExecutable": "npm",
+      "runtimeExecutable": "python",
       "runtimeArgs": [
-        "run",
-        "serve"
+        "-m",
+        "http.server",
+        "8000"
       ],
-      "port": 3000
+      "port": 8000
     }
   ]
 }

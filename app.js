@@ -6,6 +6,14 @@ let errorLog = JSON.parse(localStorage.getItem(FSAuth.key('fahrschule_errors')))
 let examHistory = JSON.parse(localStorage.getItem(FSAuth.key('fahrschule_exam_history'))) || [];
 let favoriteIds = JSON.parse(localStorage.getItem(FSAuth.key('fahrschule_favorites')) || '[]');
 let learnedIds = JSON.parse(localStorage.getItem(FSAuth.key('fahrschule_learned')) || '[]');
+// Lernkartei (Leitner): Box 0 = neu, 1–5 = Boxen. Gespeichert als Liste [id, box] (synchronisierbar)
+let questionBoxes = new Map(JSON.parse(localStorage.getItem(FSAuth.key('fahrschule_boxes')) || '[]'));
+const BOX_COUNT = 5;
+// Anhänger-Fragen (E/BE) vorübergehend ausgeblendet; per Schalter im Lernbereich einblendbar
+const TRAILER_SETTING_KEY = 'fahrschule_show_trailer';
+let showTrailerQuestions = localStorage.getItem(TRAILER_SETTING_KEY) === '1';
+let databaseQuestions = [];
+let learnView = 'topics'; // 'topics' | 'boxes'
 let currentMode = null; // 'learn', 'exam', 'errors', 'exam_review'
 let examMistakePoints = 0;
 let timerInterval = null;
@@ -26,8 +34,26 @@ const categoryMap = {
     '162739234': 'E - Gefahrenlehre, Gefahrenvermeidung'
 };
 
-// Reihenfolge der Abschnitte für die Anzeige (orientiert an den CTOnline Screenshots)
+// Reihenfolge der Abschnitte für die Anzeige: zuerst Grundwissen + Klasse B (SteigEin), dann Anhänger
 const categoryOrder = [
+    'GW - Allgemeines',
+    'GW - Verkehrszeichen',
+    'GW - Fahrordnung',
+    'GW - Kreuzungen',
+    'GW - Eisenbahnkreuzungen',
+    'GW - Abstellen',
+    'GW - Fahrgeschwindigkeit',
+    'GW - Fahren unter schwierigen Bedingungen',
+    'GW - Hintereinanderfahren',
+    'GW - Überholen',
+    'GW - Vorbeifahren',
+    'GW - Verkehrsunfall',
+    'GW - Fahrtüchtigkeit und Alkohol',
+    'GW - Verantwortung des Lenkers',
+    'B - Verantwortung des Lenkers',
+    'B - Fahrregeln',
+    'B - Fahrzeugkunde',
+    'B - Fahrdynamische Grundlagen',
     'BE - Gefahrenlehre, Gefahrenvermeidung',
     'E - Vorschriften',
     'E - Bremsanlagen',
@@ -71,18 +97,46 @@ const iconX = `<svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0
 
 // Fragen werden 1:1 aus questions.js (Original-Export) geladen und geparst
 async function fetchAndParseQuestions() {
+    // Private SteigEin-Fragen (Grundwissen + Klasse B), nur vorhanden, wenn steigein/ lokal existiert
+    const steigein = Array.isArray(window.STEIGEIN_QUESTIONS) ? window.STEIGEIN_QUESTIONS : [];
+    const valid = q => q.question && q.options && q.correctAnswers;
     try {
         if (Array.isArray(window.QUESTIONS_DATABASE) && window.QUESTIONS_DATABASE.length) {
-            return window.QUESTIONS_DATABASE.filter(q => q.question && q.options && q.correctAnswers);
+            return steigein.concat(window.QUESTIONS_DATABASE).filter(valid);
         }
         const res = await fetch('questions.json');
         if (!res.ok) throw new Error('HTTP Fehler beim Laden der questions.json');
         const questions = await res.json();
-        return Array.isArray(questions) ? questions.filter(q => q.question && q.options && q.correctAnswers) : [];
+        return steigein.concat(Array.isArray(questions) ? questions : []).filter(valid);
     } catch (e) {
         console.error('Fehler beim Laden der Fragen:', e);
-        return [];
+        return steigein.filter(valid);
     }
+}
+
+function isTrailerQuestion(q) {
+    return /^(BE|E) - /.test(q.category || '');
+}
+
+// Sichtbare Fragen je nach Schalter für Anhänger-Fragen
+function applyQuestionFilter() {
+    allQuestions = databaseQuestions.filter(q => showTrailerQuestions || !isTrailerQuestion(q));
+}
+
+// ---------- Lernkartei (Leitner-Boxen) ----------
+function getBox(id) {
+    return questionBoxes.get(String(id)) || 0;
+}
+
+function saveBoxes() {
+    localStorage.setItem(FSAuth.key('fahrschule_boxes'), JSON.stringify(Array.from(questionBoxes.entries())));
+}
+
+// Richtig: eine Box weiter (max. 5). Falsch: zurück in Box 1.
+function updateBox(q, isCorrect) {
+    const current = Math.max(1, getBox(q.id)); // neue Fragen starten in Box 1
+    questionBoxes.set(String(q.id), isCorrect ? Math.min(BOX_COUNT, current + 1) : 1);
+    saveBoxes();
 }
 
 // Antwortmöglichkeiten als [{ key, text }] (unterstützt auch ältere gespeicherte Objekt-Formate)
@@ -93,7 +147,8 @@ function getOptionList(q) {
 
 // Initialisierung der App
 async function initApp() {
-    allQuestions = await fetchAndParseQuestions();
+    databaseQuestions = await fetchAndParseQuestions();
+    applyQuestionFilter();
     updateErrorBadge();
     updateFavoriteBadge();
     updateReadiness();
@@ -125,6 +180,18 @@ async function initApp() {
     // Kategorie-Screen Buttons
     document.getElementById('btn-learn-all').addEventListener('click', () => startSession('learn', allQuestions));
     document.getElementById('btn-learn-selected').addEventListener('click', startSelectedCategories);
+    document.getElementById('tab-learn-topics').addEventListener('click', () => { learnView = 'topics'; showCategoriesScreen(); });
+    document.getElementById('tab-learn-boxes').addEventListener('click', () => { learnView = 'boxes'; showCategoriesScreen(); });
+    const trailerToggle = document.getElementById('toggle-trailer-questions');
+    trailerToggle.checked = showTrailerQuestions;
+    trailerToggle.addEventListener('change', () => {
+        showTrailerQuestions = trailerToggle.checked;
+        localStorage.setItem(TRAILER_SETTING_KEY, showTrailerQuestions ? '1' : '0');
+        applyQuestionFilter();
+        updateReadiness();
+        updateErrorBadge();
+        showCategoriesScreen();
+    });
 
     // Frage-Screen Buttons
     btnPrev.addEventListener('click', prevQuestion);
@@ -230,6 +297,20 @@ function showCategoriesScreen() {
 
     document.getElementById('total-questions-count').textContent = allQuestions.length;
 
+    // Umschalten zwischen "Nach Thema" und "Nach Box"
+    const isBoxes = learnView === 'boxes';
+    const activeTab = 'bg-red-600 text-white shadow';
+    const inactiveTab = 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50';
+    document.getElementById('tab-learn-topics').className = `px-4 py-2 rounded-xl text-sm font-bold transition ${isBoxes ? inactiveTab : activeTab}`;
+    document.getElementById('tab-learn-boxes').className = `px-4 py-2 rounded-xl text-sm font-bold transition ${isBoxes ? activeTab : inactiveTab}`;
+    document.getElementById('boxes-container').classList.toggle('hidden', !isBoxes);
+    container.classList.toggle('hidden', isBoxes);
+    document.getElementById('btn-learn-selected').classList.toggle('hidden', isBoxes);
+    if (isBoxes) {
+        renderBoxes();
+        return;
+    }
+
     // Zähle Fragen & Fehler pro Kategorie
     const catStats = {};
     categoryOrder.forEach(cat => {
@@ -248,7 +329,9 @@ function showCategoriesScreen() {
     });
 
     // Erstelle Liste
-    categoryOrder.forEach((catName, idx) => {
+    const visibleCategories = categoryOrder.concat(Object.keys(catStats).filter(cat => !categoryOrder.includes(cat)))
+        .filter(cat => catStats[cat] && catStats[cat].total > 0);
+    visibleCategories.forEach((catName, idx) => {
         const stats = catStats[catName] || { total: 0, errors: 0, learned: 0 };
         const learnedPercent = stats.total ? Math.round(stats.learned / stats.total * 100) : 0;
         const row = document.createElement('div');
@@ -306,6 +389,43 @@ function showCategoriesScreen() {
     });
 
     updateSelectedCategoriesCount();
+}
+
+function renderBoxes() {
+    const container = document.getElementById('boxes-container');
+    container.innerHTML = '';
+    const boxes = Array.from({ length: BOX_COUNT + 1 }, () => []);
+    allQuestions.forEach(q => boxes[getBox(q.id)].push(q));
+    const labels = ['Neu', 'Box 1', 'Box 2', 'Box 3', 'Box 4', 'Box 5'];
+    const hints = [
+        'Noch nie beantwortet',
+        'Zuletzt falsch – täglich wiederholen',
+        'Einmal richtig',
+        'Zweimal in Folge richtig',
+        'Dreimal in Folge richtig',
+        'Viermal in Folge richtig – sicher gelernt'
+    ];
+    const colors = ['bg-slate-400', 'bg-red-500', 'bg-orange-500', 'bg-amber-400', 'bg-lime-500', 'bg-emerald-500'];
+    const total = allQuestions.length || 1;
+
+    boxes.forEach((questions, box) => {
+        const percent = Math.round(questions.length / total * 100);
+        const row = document.createElement('div');
+        row.className = 'p-4 sm:p-5 flex items-center justify-between gap-4';
+        row.innerHTML = `
+            <div class="flex items-center gap-4 flex-1">
+                <div class="w-10 h-10 rounded-xl ${colors[box]} text-white font-extrabold flex items-center justify-center flex-shrink-0">${box === 0 ? '•' : box}</div>
+                <div class="flex-1">
+                    <span class="font-semibold text-slate-800 text-base sm:text-lg">${labels[box]}</span>
+                    <div class="text-xs text-slate-400 mt-1">${questions.length} Fragen · ${hints[box]}</div>
+                    <div class="mt-2 h-2 bg-slate-100 rounded-full overflow-hidden"><div class="h-full ${colors[box]} rounded-full" style="width:${percent}%"></div></div>
+                </div>
+            </div>
+            <button class="bg-slate-100 hover:bg-red-600 hover:text-white text-slate-700 px-3 py-1.5 rounded-lg text-xs font-bold transition disabled:opacity-40 disabled:cursor-not-allowed" ${questions.length ? '' : 'disabled'}>Start</button>
+        `;
+        row.querySelector('button').addEventListener('click', () => startSession('learn', questions));
+        container.appendChild(row);
+    });
 }
 
 function updateSelectedCategoriesCount() {
@@ -635,6 +755,7 @@ function checkAnswer() {
     }
 
     if (currentMode !== 'exam') {
+        updateBox(q, isCorrect);
         if (isCorrect && !learnedIds.includes(q.id)) learnedIds.push(q.id);
         if (!isCorrect) learnedIds = learnedIds.filter(id => id !== q.id);
         localStorage.setItem(FSAuth.key('fahrschule_learned'), JSON.stringify(learnedIds));

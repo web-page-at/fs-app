@@ -22,7 +22,8 @@
         'fahrschule_errors',
         'fahrschule_exam_history',
         'fahrschule_favorites',
-        'fahrschule_learned'
+        'fahrschule_learned',
+        'fahrschule_boxes'
     ];
     const PUSH_DELAY_MS = 1500;
     const DEVICE_MERGED_KEY = 'fs_device_merged_';

@@ -66,4 +66,12 @@ for (const destRoot of DESTINATIONS) {
   }
 }
 
+// Private SteigEin-Fragen nur in die Handy-App (www/), nie nach public/ (wird veröffentlicht)
+const steigeinSrc = path.join(__dirname, 'steigein');
+if (fs.existsSync(steigeinSrc)) {
+  copyFile(path.join(steigeinSrc, 'fragen_data.js'), path.join(__dirname, 'www', 'steigein', 'fragen_data.js'));
+  copyDir(path.join(steigeinSrc, 'bilder'), path.join(__dirname, 'www', 'steigein', 'bilder'));
+  console.log('  ✓ steigein/ (nur www/)');
+}
+
 console.log('Done! www/ is ready for Capacitor and public/ for Vercel.');
